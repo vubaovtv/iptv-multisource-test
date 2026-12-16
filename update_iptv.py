@@ -337,4 +337,239 @@ def check_stream_health(url: str) -> tuple[int, str]:
                 return 0, f"DEAD({r.status_code})"
 
             chunk = next(r.iter_content(chunk_size=512), b"").lstrip()
-            low =
+            low = chunk[:100].lower()
+            if low.startswith(b"<!doctype") or low.startswith(b"<html"):
+                return 0, "DEAD(HTML)"
+            return 2, "ALIVE"
+    except requests.exceptions.Timeout:
+        return 0, "DEAD(Timeout)"
+    except Exception:
+        return 0, "DEAD(Err)"
+
+
+def resolve_display_name(raw: str, tvg_id: str) -> str:
+    if tvg_id:
+        entry = _CHANNEL_DATA.get(tvg_id)
+        if entry:
+            return entry[0]
+    s = _NOISE_RE.sub("", raw).strip()
+    s = _PIPE_RE.sub("", s).strip()
+    return _MULTI_SPACE_RE.sub(" ", s) or raw.strip()
+
+
+def _classify(tvg_id: str, src_grp: str) -> Optional[str]:
+    grp = src_grp.lower()
+    if "vtv" in grp:
+        return "VTV"
+    if "htv" in grp:
+        return "HTV"
+    if any(kw in grp for kw in _LOCAL_KEYWORDS):
+        return "LOCAL"
+    if "quốc phòng" in grp or "quoc phong" in grp or "antv" in grp:
+        return "QDVN"
+
+    if tvg_id in _KNOWN_IDS:
+        tag = _CHANNEL_DATA[tvg_id][1]
+        return tag if tag in ("VTV", "HTV", "QDVN") else "LOCAL"
+    if tvg_id.startswith("vtv"):
+        return "VTV"
+    if tvg_id.startswith("htv"):
+        return "HTV"
+    return None
+
+
+def _is_noise(tvg_id: str, upper_name: str) -> bool:
+    return (
+        tvg_id.startswith("on")
+        or upper_name.startswith("ON ")
+        or any(kw in upper_name for kw in _NOISE_NAMES)
+    )
+
+
+def parse_m3u(text: str, source_idx: int) -> list[Channel]:
+    channels: list[Channel] = []
+    current_extinf: Optional[str] = None
+
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if line.startswith("#EXTINF"):
+            current_extinf = line
+            continue
+        if line.startswith("#") or not current_extinf:
+            continue
+
+        extinf_line, current_extinf = current_extinf, None
+        url = line
+
+        m_id = _TVG_ID_RE.search(extinf_line)
+        m_logo = _TVG_LOGO_RE.search(extinf_line)
+        m_grp = _GROUP_TITLE_RE.search(extinf_line)
+
+        tvg_id = normalize_tvg_id(m_id.group(1)) if m_id else ""
+        tvg_logo = m_logo.group(1).strip() if m_logo else ""
+        src_grp = m_grp.group(1).strip() if m_grp else ""
+        raw_name = extinf_line.split(",", 1)[-1].strip() if "," in extinf_line else ""
+
+        if not raw_name or _is_noise(tvg_id, raw_name.upper()):
+            continue
+
+        group_key = _classify(tvg_id, src_grp)
+        if group_key is None:
+            continue
+
+        province = ""
+        province_idx = 0
+        if group_key == "LOCAL":
+            entry = _CHANNEL_DATA.get(tvg_id)
+            if not entry:
+                continue
+            province = entry[1]
+            province_idx = _PROVINCE_IDX.get(province, 999)
+
+        channels.append(
+            Channel(
+                name=resolve_display_name(raw_name, tvg_id),
+                url=url,
+                group_key=group_key,
+                province=province,
+                province_idx=province_idx,
+                quality=quality_score(raw_name),
+                source_idx=source_idx,
+                tvg_id=tvg_id,
+                tvg_logo=tvg_logo,
+            )
+        )
+
+    return channels
+
+
+def merge_with_health_check(lists: list[list[Channel]]) -> list[Channel]:
+    all_candidates = [ch for lst in lists for ch in lst]
+    unique_urls = list({ch.url.strip() for ch in all_candidates})
+
+    print(f"\n🩺  Đang kiểm tra trạng thái {len(unique_urls)} link duy nhất...")
+    health_map: dict[str, tuple[int, str]] = {}
+    with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
+        future_to_url = {pool.submit(check_stream_health, u): u for u in unique_urls}
+        for fut in as_completed(future_to_url):
+            u = future_to_url[fut]
+            health_map[u] = fut.result()
+
+    status_cnt = Counter(tier for tier, _ in health_map.values())
+    print(
+        f"    Kết quả: {status_cnt[2]} ALIVE | "
+        f"{status_cnt[1]} 403-VN | "
+        f"{status_cnt[0]} DEAD"
+    )
+
+    by_channel: dict[str, list[Channel]] = {}
+    for ch in all_candidates:
+        by_channel.setdefault(_dedup_key(ch.name), []).append(ch)
+
+    selected: list[Channel] = []
+    failover_logs: list[str] = []
+
+    for key, candidates in by_channel.items():
+        ranked = sorted(
+            candidates,
+            key=lambda c: (
+                health_map[c.url.strip()][0],
+                c.quality[0],
+                c.quality[1],
+                -c.source_idx,
+            ),
+            reverse=True,
+        )
+        winner = ranked[0]
+        win_tier, win_label = health_map[winner.url.strip()]
+
+        top_src_ch = min(candidates, key=lambda c: c.source_idx)
+        top_tier, top_label = health_map[top_src_ch.url.strip()]
+        if winner.url != top_src_ch.url and top_tier == 0:
+            failover_logs.append(
+                f"    ↪ {winner.name}: Nguồn #{top_src_ch.source_idx + 1} [{top_label}] "
+                f"→ chuyển sang Nguồn #{winner.source_idx + 1} [{win_label}]"
+            )
+
+        selected.append(winner)
+
+    if failover_logs:
+        print("\n🔄  Tự động chuyển dự phòng (Failover):")
+        for line in failover_logs[:25]:
+            print(line)
+        if len(failover_logs) > 25:
+            print(f"    ... và {len(failover_logs) - 25} kênh khác.")
+
+    return selected
+
+
+def sort_channels(channels: list[Channel]) -> list[Channel]:
+    def key(ch: Channel) -> tuple:
+        g = _GROUP_ORDER[ch.group_key]
+        if ch.group_key == "VTV":
+            return (g, _VTV_IDX.get(_norm_key(ch.name), 999), ch.name)
+        if ch.group_key == "HTV":
+            return (g, _HTV_IDX.get(_norm_key(ch.name), 999), ch.name)
+        if ch.group_key == "LOCAL":
+            return (g, ch.province_idx, ch.name)
+        return (g, 0, ch.name)
+
+    return sorted(channels, key=key)
+
+
+def write_m3u(channels: list[Channel], path: str) -> None:
+    try:
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(f'#EXTM3U url-tvg="{EPG_URL}"\n')
+            f.write(f'#EXTM3U x-tvg-url="{EPG_URL}"\n')
+            for src in SOURCES:
+                f.write(f"#EXTM3U-SOURCE:{src}\n")
+            for ch in channels:
+                f.write(
+                    f'#EXTINF:-1 tvg-id="{ch.tvg_id}" '
+                    f'tvg-logo="{ch.tvg_logo}" '
+                    f'group-title="{ch.group_label}",{ch.name}\n'
+                    f"{ch.url}\n"
+                )
+        print(f"\n✅  Đã ghi {len(channels)} kênh → {path}")
+    except IOError as e:
+        print(f"❌  Lỗi ghi file {path}: {e}", file=sys.stderr)
+        sys.exit(1)
+
+
+def main() -> None:
+    print(f"📡  EPG: {EPG_URL}")
+
+    processed: list[list[Channel]] = []
+    for idx, src in enumerate(SOURCES):
+        print(f"\n[{idx + 1}/{len(SOURCES)}] Tải: {src}")
+        text = fetch(src)
+        if not text or "#EXTM3U" not in text:
+            print("  ⚠  Bỏ qua (không tải được hoặc không phải M3U hợp lệ)")
+            continue
+        parsed = parse_m3u(text, source_idx=idx)
+        print(f"     Nhận diện {len(parsed)} kênh TV")
+        if parsed:
+            processed.append(parsed)
+
+    if not processed:
+        print("❌  Không có nguồn nào hoạt động.", file=sys.stderr)
+        sys.exit(1)
+
+    final = sort_channels(merge_with_health_check(processed))
+
+    gcnt = Counter(ch.group_key for ch in final)
+    print(
+        f"📋  VTV: {gcnt['VTV']} | HTV: {gcnt['HTV']} "
+        f"| Địa phương: {gcnt['LOCAL']} "
+        f"| Quốc Phòng: {gcnt['QDVN']} "
+        f"| Tổng: {len(final)}"
+    )
+
+    write_m3u(final, OUTPUT_FILE)
+
+
+if __name__ == "__main__":
+    main()
