@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """
-IPTV Auto-updater (Multi-source + Stream Health Check)
-- Gom đa nguồn theo thứ tự ưu tiên
+IPTV Auto-updater (Multi-source + Stream Health Check + Smart Dedup)
+- Gom 4 nguồn sạch theo thứ tự ưu tiên
 - Kiểm tra trạng thái sống/chết của luồng phát trước khi gộp
-- Tự động chuyển sang link dự phòng nếu nguồn ưu tiên bị chết
+- Quy đổi chuẩn hóa tvg-id xuyên nguồn (kể cả iptv-org .vn@hd/@sd)
+- Tự động chuyển dự phòng (Failover) và tự bổ sung logo bị thiếu
 """
 
 import re
@@ -20,7 +21,6 @@ import requests
 # ──────────────────────────────────────────────────────────────────────
 SOURCES: Final[list[str]] = [
     "https://1.org.vn/vmttv",
-    "https://vmttv.duckdns.org/",
     "https://raw.githubusercontent.com/quanlehong539/TVPub/patch-3/TVPub%20IPTV",
     "https://raw.githubusercontent.com/iptv-org/iptv/refs/heads/master/streams/vn.m3u",
     "https://dl.dropboxusercontent.com/s/o5vygit34v9ryly71gam4/coban66.m3u?rlkey=auyoon54hfubajt16nc7u7dbn&st=70gyvtcu&dl=0",
@@ -46,6 +46,8 @@ HTTP_HEADERS: Final[dict[str, str]] = {
 _NORM_RE = re.compile(r"\s+")
 _DEDUP_RE = re.compile(r"[\s\-._]+")
 _BITRATE_RE = re.compile(r"(\d+(?:\.\d+)?)\s*mb(?:ps)?", re.I)
+_TVG_AT_RE = re.compile(r"@.*$")
+_EXTRA_TAG_RE = re.compile(r"\s*(?:\(\s*\d{3,4}[pi]\s*\)|\[[^\]]*\])", re.I)
 _NOISE_RE = re.compile(
     r"[\s\-–|]*\b(?:fhd|full\s*hd|hd|sd|4k|8k|uhd|h\.?264|h\.?265|hevc|avc"
     r"|\d+(?:\.\d+)?\s*mbps|\d+\s*kbps)\b.*$",
@@ -60,9 +62,9 @@ _GROUP_TITLE_RE = re.compile(r'group-title="([^"]*)"')
 _QUALITY_TIERS: Final[list[tuple[re.Pattern, int]]] = [
     (re.compile(r"\b8k\b", re.I), 80),
     (re.compile(r"\b4k\b|\buhd\b", re.I), 70),
-    (re.compile(r"\bfhd\b|\bfull\s*hd\b", re.I), 60),
-    (re.compile(r"\bhd\b", re.I), 50),
-    (re.compile(r"\bsd\b", re.I), 20),
+    (re.compile(r"\bfhd\b|\bfull\s*hd\b|\b1080[pi]\b", re.I), 60),
+    (re.compile(r"\bhd\b|\b720p\b", re.I), 50),
+    (re.compile(r"\bsd\b|\b576p\b|\b480p\b", re.I), 20),
 ]
 
 
@@ -75,15 +77,41 @@ def _dedup_key(name: str) -> str:
 
 
 TVG_ID_MAP: Final[dict[str, str]] = {
+    # VTV (chuẩn vnepg + alias iptv-org)
+    "vtv1": "vtv1hd",
+    "vtv2": "vtv2hd",
+    "vtv3": "vtv3hd",
+    "vtv4": "vtv4hd",
+    "vtv5": "vtv5hd",
+    "vtv5taynambo": "vtv5hdtnb",
+    "vtv5taynguyen": "vtv5hdtn",
     "vtv6": "vtv6hd",
+    "vtv7": "vtv7hd",
+    "vtv8": "vtv8hd",
+    "vtv9": "vtv9hd",
     "vtv10": "vtv10hd",
+    # HTV & HTVC (chuẩn vnepg + alias tiếng Anh từ iptv-org)
     "htv1": "htv1hd",
+    "htv2": "htv2hd",
     "htv3": "htv3hd",
     "htv4": "htv4hd",
+    "htv7": "htv7hd",
+    "htv9": "htv9hd",
+    "htvsports": "htvthethaohd",
+    "htvcthethao": "htvthethaohd",
+    "htvcmusic": "htvccanachd",
     "htvccanhachd": "htvccanachd",
+    "htvctravelandlife": "htvcdulichhd",
+    "htvcfamily": "htvcgiadinhhd",
+    "htvcmovies": "htvcphimhd",
+    "htvcwomen": "htvcphunuhd",
+    "htvcpurevietnamese": "htvcthuanviethd",
     "htvcthuanviet": "htvcthuanviethd",
-    "antv-hd": "antv",
-    "qpvn-hd": "qpvn",
+    "htvcplus": "htvcplushd",
+    # Quốc Phòng / An Ninh
+    "antvhd": "antv",
+    "qpvnhd": "qpvn",
+    # Địa phương alias
     "tayninhtv": "tayninh1",
     "dongthap": "dongthap1",
     "cantho": "cantho1",
@@ -104,7 +132,11 @@ TVG_ID_MAP: Final[dict[str, str]] = {
 
 def normalize_tvg_id(raw_id: str) -> str:
     clean = raw_id.strip().lower()
-    return TVG_ID_MAP.get(clean, clean.replace("-", ""))
+    clean = _TVG_AT_RE.sub("", clean)
+    if clean.endswith(".vn"):
+        clean = clean[:-3]
+    clean = clean.replace("-", "")
+    return TVG_ID_MAP.get(clean, clean)
 
 
 _CHANNEL_DATA: Final[dict[str, tuple[str, str]]] = {
@@ -352,7 +384,8 @@ def resolve_display_name(raw: str, tvg_id: str) -> str:
         entry = _CHANNEL_DATA.get(tvg_id)
         if entry:
             return entry[0]
-    s = _NOISE_RE.sub("", raw).strip()
+    s = _EXTRA_TAG_RE.sub("", raw).strip()
+    s = _NOISE_RE.sub("", s).strip()
     s = _PIPE_RE.sub("", s).strip()
     return _MULTI_SPACE_RE.sub(" ", s) or raw.strip()
 
@@ -471,19 +504,27 @@ def merge_with_health_check(lists: list[list[Channel]]) -> list[Channel]:
     selected: list[Channel] = []
     failover_logs: list[str] = []
 
-    for key, candidates in by_channel.items():
+    for _, candidates in by_channel.items():
+        # Ưu tiên: Sức khỏe link -> Thứ tự nguồn ưu tiên -> Độ phân giải/bitrate
         ranked = sorted(
             candidates,
             key=lambda c: (
                 health_map[c.url.strip()][0],
+                -c.source_idx,
                 c.quality[0],
                 c.quality[1],
-                -c.source_idx,
             ),
             reverse=True,
         )
         winner = ranked[0]
-        win_tier, win_label = health_map[winner.url.strip()]
+        _, win_label = health_map[winner.url.strip()]
+
+        # Tự mượn logo chuẩn nếu nguồn thắng cuộc bị trống logo
+        if not winner.tvg_logo:
+            for c in sorted(candidates, key=lambda x: x.source_idx):
+                if c.tvg_logo:
+                    winner.tvg_logo = c.tvg_logo
+                    break
 
         top_src_ch = min(candidates, key=lambda c: c.source_idx)
         top_tier, top_label = health_map[top_src_ch.url.strip()]
