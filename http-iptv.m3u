@@ -26,8 +26,8 @@ https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv7/master.m3u8
 https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv8/master.m3u8
 #EXTINF:-1 tvg-id="vtv9hd" tvg-logo="https://i.postimg.cc/SnQN5wtB/VTV9.png" group-title="VTV",VTV9
 https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv9/master.m3u8
-#EXTINF:-1 tvg-id="vtv10hd" tvg-logo="https://i.postimg.cc/tnH9zfxF/VTV10.png" group-title="VTV",VTV10
-https://dethich.pw/vtv10/index.m3u8
+#EXTINF:-1 tvg-id="vtv10hd" tvg-logo="https://vtvgo-next-assets.vtvdigital.vn/prod/images/channel/20260905/2026090510/13687e4caf-vtv10.webp" group-title="VTV",VTV10
+https://vmttv.dpdns.org/tv360/?id=vtv10
 #EXTINF:-1 tvg-id="vtvgofastcanhac" tvg-logo="https://raw.githubusercontent.com/quanlehong539/TVPub/refs/heads/main/VTVgoFastCanhac_logo.png" group-title="VTV",VTVgo Ca nhạc
 https://fast-channel-stg.vtvdigital.vn/playout/channels/auto-ca-nhac/master.m3u8
 #EXTINF:-1 tvg-id="vtvgofastdulich" tvg-logo="https://raw.githubusercontent.com/quanlehong539/TVPub/refs/heads/main/VTVgoFastDulich_logo.png" group-title="VTV",VTVgo Du lịch - Trải nghiệm - Khám phá
@@ -168,8 +168,8 @@ https://tv.angiangtv.vn/live/kgtv1/kgtv1.m3u8
 https://live.canthotv.vn/live/tv/chunklist.m3u8
 #EXTINF:-1 tvg-id="cantho2" tvg-logo="https://i.imgur.com/HqV3frO.png" group-title="Địa phương",Cần Thơ 2
 https://live.canthotv.vn/cs2/live.stream/chunklist.m3u8
-#EXTINF:-1 tvg-id="cantho3" tvg-logo="https://i.imgur.com/7FA1I1d.png" group-title="Địa phương",Cần Thơ 3
-https://live.canthotv.vn/cs3/tv/chunklist.m3u8
+#EXTINF:-1 tvg-id="cantho3" tvg-logo="https://static.wikia.nocookie.net/logos/images/1/13/C%E1%BA%A7nTh%C6%A13.png/revision/latest?cb=20250912112412&path-prefix=vi" group-title="Địa phương",Cần Thơ 3
+https://freem3u.xyz/api/live/play.m3u8?vid=84
 #EXTINF:-1 tvg-id="camau" tvg-logo="https://i.imgur.com/ZKV1ok2.png" group-title="Địa phương",Cà Mau
 https://tv.ctvcamau.vn/live/tv/tv.m3u8
 #EXTINF:-1 tvg-id="antv" tvg-logo="https://i.imgur.com/nOb4rPT.png" group-title="Địa phương",ANTV
